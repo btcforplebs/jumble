@@ -2,9 +2,11 @@ import { getNoteBech32Id, isProtectedEvent } from '@/lib/event'
 import { toNjump } from '@/lib/link'
 import { pubkeyToNpub } from '@/lib/pubkey'
 import { simplifyUrl } from '@/lib/url'
+import { useCurrentRelays } from '@/providers/CurrentRelaysProvider'
 import { useFavoriteRelays } from '@/providers/FavoriteRelaysProvider'
 import { useMuteList } from '@/providers/MuteListProvider'
 import { useNostr } from '@/providers/NostrProvider'
+import { usePinList } from '@/providers/PinListProvider'
 import client from '@/services/client.service'
 import {
   Bell,
@@ -12,13 +14,13 @@ import {
   Code,
   Copy,
   Link,
-  Mail,
+  Pin,
+  PinOff,
   SatelliteDish,
-  Server,
   Trash2,
   TriangleAlert
 } from 'lucide-react'
-import { Event } from 'nostr-tools'
+import { Event, kinds } from 'nostr-tools'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -59,35 +61,39 @@ export function useMenuActions({
 }: UseMenuActionsProps) {
   const { t } = useTranslation()
   const { pubkey, attemptDelete } = useNostr()
+  const { relayUrls: currentBrowsingRelayUrls } = useCurrentRelays()
   const { relaySets, favoriteRelays } = useFavoriteRelays()
+  const relayUrls = useMemo(() => {
+    return Array.from(new Set(currentBrowsingRelayUrls.concat(favoriteRelays)))
+  }, [currentBrowsingRelayUrls, favoriteRelays])
   const { mutePubkeyPublicly, mutePubkeyPrivately, unmutePubkey, mutePubkeySet } = useMuteList()
+  const { pinnedEventHexIdSet, pin, unpin } = usePinList()
   const isMuted = useMemo(() => mutePubkeySet.has(event.pubkey), [mutePubkeySet, event])
 
   const broadcastSubMenu: SubMenuAction[] = useMemo(() => {
     const items = []
     if (pubkey && event.pubkey === pubkey) {
       items.push({
-        label: (
-          <div className="flex items-center gap-2 w-full pl-1">
-            <Mail />
-            <div className="flex-1 truncate text-left">{t('Suitable Relays')}</div>
-          </div>
-        ),
+        label: <div className="text-left"> {t('Write relays')}</div>,
         onClick: async () => {
           closeDrawer()
-          const relays = await client.determineTargetRelays(event)
-          if (relays?.length) {
-            await client
-              .publishEvent(relays, event)
-              .then(() => {
-                toast.success(t('Successfully republish to your write relays'))
-              })
-              .catch((error) => {
-                toast.error(
-                  t('Failed to republish to your write relays: {{error}}', { error: error.message })
-                )
-              })
+          const promise = async () => {
+            const relays = await client.determineTargetRelays(event)
+            if (relays?.length) {
+              await client.publishEvent(relays, event)
+            }
           }
+          toast.promise(promise, {
+            loading: t('Republishing...'),
+            success: () => {
+              return t('Successfully republish to your write relays')
+            },
+            error: (err) => {
+              return t('Failed to republish to your write relays: {{error}}', {
+                error: err.message
+              })
+            }
+          })
         }
       })
     }
@@ -97,38 +103,31 @@ export function useMenuActions({
         ...relaySets
           .filter((set) => set.relayUrls.length)
           .map((set, index) => ({
-            label: (
-              <div className="flex items-center gap-2 w-full pl-1">
-                <Server />
-                <div className="flex-1 truncate text-left">{set.name}</div>
-              </div>
-            ),
+            label: <div className="text-left truncate">{set.name}</div>,
             onClick: async () => {
               closeDrawer()
-              await client
-                .publishEvent(set.relayUrls, event)
-                .then(() => {
-                  toast.success(
-                    t('Successfully republish to relay set: {{name}}', { name: set.name })
-                  )
-                })
-                .catch((error) => {
-                  toast.error(
-                    t('Failed to republish to relay set: {{name}}. Error: {{error}}', {
-                      name: set.name,
-                      error: error.message
-                    })
-                  )
-                })
+              const promise = client.publishEvent(set.relayUrls, event)
+              toast.promise(promise, {
+                loading: t('Republishing...'),
+                success: () => {
+                  return t('Successfully republish to relay set: {{name}}', { name: set.name })
+                },
+                error: (err) => {
+                  return t('Failed to republish to relay set: {{name}}. Error: {{error}}', {
+                    name: set.name,
+                    error: err.message
+                  })
+                }
+              })
             },
             separator: index === 0
           }))
       )
     }
 
-    if (favoriteRelays.length) {
+    if (relayUrls.length) {
       items.push(
-        ...favoriteRelays.map((relay, index) => ({
+        ...relayUrls.map((relay, index) => ({
           label: (
             <div className="flex items-center gap-2 w-full">
               <RelayIcon url={relay} />
@@ -137,21 +136,19 @@ export function useMenuActions({
           ),
           onClick: async () => {
             closeDrawer()
-            await client
-              .publishEvent([relay], event)
-              .then(() => {
-                toast.success(
-                  t('Successfully republish to relay: {{url}}', { url: simplifyUrl(relay) })
-                )
-              })
-              .catch((error) => {
-                toast.error(
-                  t('Failed to republish to relay: {{url}}. Error: {{error}}', {
-                    url: simplifyUrl(relay),
-                    error: error.message
-                  })
-                )
-              })
+            const promise = client.publishEvent([relay], event)
+            toast.promise(promise, {
+              loading: t('Republishing...'),
+              success: () => {
+                return t('Successfully republish to relay: {{url}}', { url: simplifyUrl(relay) })
+              },
+              error: (err) => {
+                return t('Failed to republish to relay: {{url}}. Error: {{error}}', {
+                  url: simplifyUrl(relay),
+                  error: err.message
+                })
+              }
+            })
           },
           separator: index === 0
         }))
@@ -159,7 +156,7 @@ export function useMenuActions({
     }
 
     return items
-  }, [pubkey, favoriteRelays, relaySets])
+  }, [pubkey, relayUrls, relaySets])
 
   const menuActions: MenuAction[] = useMemo(() => {
     const actions: MenuAction[] = [
@@ -208,6 +205,18 @@ export function useMenuActions({
           : undefined,
         subMenu: isSmallScreen ? undefined : broadcastSubMenu,
         separator: true
+      })
+    }
+
+    if (event.pubkey === pubkey && event.kind === kinds.ShortTextNote) {
+      const pinned = pinnedEventHexIdSet.has(event.id)
+      actions.push({
+        icon: pinned ? PinOff : Pin,
+        label: pinned ? t('Unpin from profile') : t('Pin to profile'),
+        onClick: async () => {
+          closeDrawer()
+          await (pinned ? unpin(event) : pin(event))
+        }
       })
     }
 
@@ -282,6 +291,7 @@ export function useMenuActions({
     isMuted,
     isSmallScreen,
     broadcastSubMenu,
+    pinnedEventHexIdSet,
     closeDrawer,
     showSubMenuActions,
     setIsRawEventDialogOpen,

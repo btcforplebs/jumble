@@ -1,4 +1,4 @@
-import { BIG_RELAY_URLS, POLL_TYPE } from '@/constants'
+import { BIG_RELAY_URLS, MAX_PINNED_NOTES, POLL_TYPE } from '@/constants'
 import { TEmoji, TPollType, TRelayList, TRelaySet } from '@/types'
 import { Event, kinds } from 'nostr-tools'
 import { buildATag } from './draft-event'
@@ -368,4 +368,25 @@ export function getEmojisFromEvent(event: Event): TEmoji[] {
   })
 
   return emojis
+}
+
+export function getStarsFromRelayReviewEvent(event: Event): number {
+  const ratingTag = event.tags.find((t) => t[0] === 'rating')
+  if (ratingTag) {
+    const stars = parseFloat(ratingTag[1]) * 5
+    if (stars > 0 && stars <= 5) {
+      return stars
+    }
+  }
+  return 0
+}
+
+export function getPinnedEventHexIdSetFromPinListEvent(event?: Event | null): Set<string> {
+  return new Set(
+    event?.tags
+      .filter((tag) => tag[0] === 'e')
+      .map((tag) => tag[1])
+      .reverse()
+      .slice(0, MAX_PINNED_NOTES) ?? []
+  )
 }

@@ -332,6 +332,15 @@ export function createBookmarkDraftEvent(tags: string[][], content = ''): TDraft
   }
 }
 
+export function createPinListDraftEvent(tags: string[][], content = ''): TDraftEvent {
+  return {
+    kind: kinds.Pinlist,
+    content,
+    tags,
+    created_at: dayjs().unix()
+  }
+}
+
 export function createBlossomServerListDraftEvent(servers: string[]): TDraftEvent {
   return {
     kind: ExtendedKind.BLOSSOM_SERVER_LIST,
@@ -455,6 +464,22 @@ export function createReportDraftEvent(event: Event, reason: string): TDraftEven
     kind: kinds.Report,
     content: '',
     tags,
+    created_at: dayjs().unix()
+  }
+}
+
+export function createRelayReviewDraftEvent(
+  relay: string,
+  review: string,
+  stars: number
+): TDraftEvent {
+  return {
+    kind: ExtendedKind.RELAY_REVIEW,
+    content: review,
+    tags: [
+      ['d', relay],
+      ['rating', (stars / 5).toString()]
+    ],
     created_at: dayjs().unix()
   }
 }

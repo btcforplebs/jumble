@@ -1,3 +1,4 @@
+import { LONG_PRESS_THRESHOLD } from '@/constants'
 import { useNoteStatsById } from '@/hooks/useNoteStatsById'
 import { getLightningAddressFromProfile } from '@/lib/lightning'
 import { cn } from '@/lib/utils'
@@ -45,6 +46,8 @@ export default function ZapButton({ event }: { event: Event }) {
       if (!pubkey) {
         throw new Error('You need to be logged in to zap')
       }
+      if (zapping) return
+
       setZapping(true)
       const zapResult = await lightning.zap(pubkey, event, defaultZapSats, defaultZapComment)
       // user canceled
@@ -84,7 +87,7 @@ export default function ZapButton({ event }: { event: Event }) {
           setOpenZapDialog(true)
           setZapping(true)
         })
-      }, 500)
+      }, LONG_PRESS_THRESHOLD)
     }
   }
 
@@ -133,6 +136,7 @@ export default function ZapButton({ event }: { event: Event }) {
             : 'cursor-pointer enabled:hover:text-yellow-400'
         )}
         title={t('Zap')}
+        disabled={disable || zapping}
         onMouseDown={handleClickStart}
         onMouseUp={handleClickEnd}
         onMouseLeave={handleMouseLeave}

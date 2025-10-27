@@ -4,7 +4,7 @@ import { SecondaryPageLink } from '@/PageManager'
 import { useFavoriteRelays } from '@/providers/FavoriteRelaysProvider'
 import { useFeed } from '@/providers/FeedProvider'
 import { useNostr } from '@/providers/NostrProvider'
-import { BookmarkIcon, UsersRound } from 'lucide-react'
+import { UsersRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import RelayIcon from '../RelayIcon'
 import RelaySetCard from '../RelaySetCard'
@@ -16,7 +16,7 @@ export default function FeedSwitcher({ close }: { close?: () => void }) {
   const { feedInfo, switchFeed } = useFeed()
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2">
       {pubkey && (
         <FeedSwitcherItem
           isActive={feedInfo.feedType === 'following'}
@@ -35,64 +35,44 @@ export default function FeedSwitcher({ close }: { close?: () => void }) {
         </FeedSwitcherItem>
       )}
 
-      {pubkey && (
+      <div className="flex justify-end items-center text-sm">
+        <SecondaryPageLink
+          to={toRelaySettings()}
+          className="text-primary font-semibold"
+          onClick={() => close?.()}
+        >
+          {t('edit')}
+        </SecondaryPageLink>
+      </div>
+      {relaySets
+        .filter((set) => set.relayUrls.length > 0)
+        .map((set) => (
+          <RelaySetCard
+            key={set.id}
+            relaySet={set}
+            select={feedInfo.feedType === 'relays' && set.id === feedInfo.id}
+            onSelectChange={(select) => {
+              if (!select) return
+              switchFeed('relays', { activeRelaySetId: set.id })
+              close?.()
+            }}
+          />
+        ))}
+      {favoriteRelays.map((relay) => (
         <FeedSwitcherItem
-          isActive={feedInfo.feedType === 'bookmarks'}
+          key={relay}
+          isActive={feedInfo.feedType === 'relay' && feedInfo.id === relay}
           onClick={() => {
-            if (!pubkey) return
-            switchFeed('bookmarks', { pubkey })
+            switchFeed('relay', { relay })
             close?.()
           }}
         >
-          <div className="flex gap-2 items-center">
-            <div className="flex justify-center items-center w-6 h-6 shrink-0">
-              <BookmarkIcon className="size-4" />
-            </div>
-            <div>{t('Bookmarks')}</div>
+          <div className="flex gap-2 items-center w-full">
+            <RelayIcon url={relay} />
+            <div className="flex-1 w-0 truncate">{simplifyUrl(relay)}</div>
           </div>
         </FeedSwitcherItem>
-      )}
-
-      <div className="space-y-2">
-        <div className="flex justify-end items-center text-sm">
-          <SecondaryPageLink
-            to={toRelaySettings()}
-            className="text-primary font-semibold"
-            onClick={() => close?.()}
-          >
-            {t('edit')}
-          </SecondaryPageLink>
-        </div>
-        {relaySets
-          .filter((set) => set.relayUrls.length > 0)
-          .map((set) => (
-            <RelaySetCard
-              key={set.id}
-              relaySet={set}
-              select={feedInfo.feedType === 'relays' && set.id === feedInfo.id}
-              onSelectChange={(select) => {
-                if (!select) return
-                switchFeed('relays', { activeRelaySetId: set.id })
-                close?.()
-              }}
-            />
-          ))}
-        {favoriteRelays.map((relay) => (
-          <FeedSwitcherItem
-            key={relay}
-            isActive={feedInfo.feedType === 'relay' && feedInfo.id === relay}
-            onClick={() => {
-              switchFeed('relay', { relay })
-              close?.()
-            }}
-          >
-            <div className="flex gap-2 items-center w-full">
-              <RelayIcon url={relay} />
-              <div className="flex-1 w-0 truncate">{simplifyUrl(relay)}</div>
-            </div>
-          </FeedSwitcherItem>
-        ))}
-      </div>
+      ))}
     </div>
   )
 }

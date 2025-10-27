@@ -20,6 +20,7 @@ import {
   EventTemplate,
   Filter,
   kinds,
+  matchFilters,
   Event as NEvent,
   nip19,
   Relay,
@@ -94,41 +95,42 @@ class ClientService extends EventTarget {
       }
     }
 
-    const _additionalRelayUrls: string[] = additionalRelayUrls ?? []
-    if (!specifiedRelayUrls?.length && ![kinds.Contacts, kinds.Mutelist].includes(event.kind)) {
-      const mentions: string[] = []
-      event.tags.forEach(([tagName, tagValue]) => {
-        if (
-          ['p', 'P'].includes(tagName) &&
-          !!tagValue &&
-          isValidPubkey(tagValue) &&
-          !mentions.includes(tagValue)
-        ) {
-          mentions.push(tagValue)
-        }
-      })
-      if (mentions.length > 0) {
-        const relayLists = await this.fetchRelayLists(mentions)
-        relayLists.forEach((relayList) => {
-          _additionalRelayUrls.push(...relayList.read.slice(0, 4))
-        })
-      }
-    }
-    if (
-      [
-        kinds.RelayList,
-        kinds.Contacts,
-        ExtendedKind.FAVORITE_RELAYS,
-        ExtendedKind.BLOSSOM_SERVER_LIST
-      ].includes(event.kind)
-    ) {
-      _additionalRelayUrls.push(...BIG_RELAY_URLS)
-    }
-
     let relays: string[]
     if (specifiedRelayUrls?.length) {
       relays = specifiedRelayUrls
     } else {
+      const _additionalRelayUrls: string[] = additionalRelayUrls ?? []
+      if (!specifiedRelayUrls?.length && ![kinds.Contacts, kinds.Mutelist].includes(event.kind)) {
+        const mentions: string[] = []
+        event.tags.forEach(([tagName, tagValue]) => {
+          if (
+            ['p', 'P'].includes(tagName) &&
+            !!tagValue &&
+            isValidPubkey(tagValue) &&
+            !mentions.includes(tagValue)
+          ) {
+            mentions.push(tagValue)
+          }
+        })
+        if (mentions.length > 0) {
+          const relayLists = await this.fetchRelayLists(mentions)
+          relayLists.forEach((relayList) => {
+            _additionalRelayUrls.push(...relayList.read.slice(0, 4))
+          })
+        }
+      }
+      if (
+        [
+          kinds.RelayList,
+          kinds.Contacts,
+          ExtendedKind.FAVORITE_RELAYS,
+          ExtendedKind.BLOSSOM_SERVER_LIST,
+          ExtendedKind.RELAY_REVIEW
+        ].includes(event.kind)
+      ) {
+        _additionalRelayUrls.push(...BIG_RELAY_URLS)
+      }
+
       const relayList = await this.fetchRelayList(event.pubkey)
       relays = (relayList?.write.slice(0, 10) ?? []).concat(
         Array.from(new Set(_additionalRelayUrls)) ?? []
@@ -143,9 +145,12 @@ class ClientService extends EventTarget {
   }
 
   async publishEvent(relayUrls: string[], event: NEvent) {
-    try {
-      const uniqueRelayUrls = Array.from(new Set(relayUrls))
-      const result = await Promise.any(
+    const uniqueRelayUrls = Array.from(new Set(relayUrls))
+    await new Promise<void>((resolve, reject) => {
+      let successCount = 0
+      let finishedCount = 0
+      const errors: { url: string; error: any }[] = []
+      Promise.allSettled(
         uniqueRelayUrls.map(async (url) => {
           // eslint-disable-next-line @typescript-eslint/no-this-alias
           const that = this
@@ -153,6 +158,10 @@ class ClientService extends EventTarget {
           relay.publishTimeout = 10_000 // 10s
           return relay
             .publish(event)
+            .then(() => {
+              this.trackEventSeenOn(event.id, relay)
+              successCount++
+            })
             .catch((error) => {
               if (
                 error instanceof Error &&
@@ -163,23 +172,32 @@ class ClientService extends EventTarget {
                   .auth((authEvt: EventTemplate) => that.signer!.signEvent(authEvt))
                   .then(() => relay.publish(event))
               } else {
-                throw error
+                errors.push({ url, error })
               }
             })
-            .then((reason) => {
-              this.trackEventSeenOn(event.id, relay)
-              return reason
+            .finally(() => {
+              // If one third of the relays have accepted the event, consider it a success
+              const isSuccess = successCount >= uniqueRelayUrls.length / 3
+              if (isSuccess) {
+                this.emitNewEvent(event)
+                resolve()
+              }
+              if (++finishedCount >= uniqueRelayUrls.length) {
+                reject(
+                  new AggregateError(
+                    errors.map(
+                      ({ url, error }) =>
+                        new Error(
+                          `${url}: ${error instanceof Error ? error.message : String(error)}`
+                        )
+                    )
+                  )
+                )
+              }
             })
         })
       )
-      this.emitNewEvent(event)
-      return result
-    } catch (error) {
-      if (error instanceof AggregateError) {
-        throw error.errors[0]
-      }
-      throw error
-    }
+    })
   }
 
   emitNewEvent(event: NEvent) {
@@ -238,10 +256,12 @@ class ClientService extends EventTarget {
     subRequests: { urls: string[]; filter: TSubRequestFilter }[],
     {
       onEvents,
-      onNew
+      onNew,
+      onClose
     }: {
       onEvents: (events: NEvent[], eosed: boolean) => void
       onNew: (evt: NEvent) => void
+      onClose?: (url: string, reason: string) => void
     },
     {
       startLogin,
@@ -285,7 +305,8 @@ class ClientService extends EventTarget {
               if (newEventIdSet.has(evt.id)) return
               newEventIdSet.add(evt.id)
               onNew(evt)
-            }
+            },
+            onClose
           },
           { startLogin, needSort }
         )
@@ -337,12 +358,14 @@ class ClientService extends EventTarget {
       onevent,
       oneose,
       onclose,
-      startLogin
+      startLogin,
+      onAllClose
     }: {
       onevent?: (evt: NEvent) => void
       oneose?: (eosed: boolean) => void
-      onclose?: (reasons: string[]) => void
+      onclose?: (url: string, reason: string) => void
       startLogin?: () => void
+      onAllClose?: (reasons: string[]) => void
     }
   ) {
     const relays = Array.from(new Set(urls))
@@ -437,8 +460,9 @@ class ClientService extends EventTarget {
             // close the subscription
             closedCount++
             closeReasons.push(reason)
+            onclose?.(url, reason)
             if (closedCount >= startedCount) {
-              onclose?.(closeReasons)
+              onAllClose?.(closeReasons)
             }
             return
           },
@@ -447,8 +471,24 @@ class ClientService extends EventTarget {
       }
     })
 
+    const handleNewEventFromInternal = (data: Event) => {
+      const customEvent = data as CustomEvent<NEvent>
+      const evt = customEvent.detail
+      if (!matchFilters(filters, evt)) return
+
+      const id = evt.id
+      const have = _knownIds.has(id)
+      if (have) return
+
+      _knownIds.add(id)
+      onevent?.(evt)
+    }
+
+    this.addEventListener('newEvent', handleNewEventFromInternal)
+
     return {
       close: () => {
+        this.removeEventListener('newEvent', handleNewEventFromInternal)
         subPromises.forEach((subPromise) => {
           subPromise
             .then((sub) => {
@@ -467,10 +507,12 @@ class ClientService extends EventTarget {
     filter: TSubRequestFilter, // filter with limit,
     {
       onEvents,
-      onNew
+      onNew,
+      onClose
     }: {
       onEvents: (events: NEvent[], eosed: boolean) => void
       onNew: (evt: NEvent) => void
+      onClose?: (url: string, reason: string) => void
     },
     {
       startLogin,
@@ -575,7 +617,8 @@ class ClientService extends EventTarget {
           timeline.refs = newRefs.concat(timeline.refs)
           onEvents([...events.concat(cachedEvents).slice(0, filter.limit)], true)
         }
-      }
+      },
+      onclose: onClose
     })
 
     return {
@@ -812,14 +855,13 @@ class ClientService extends EventTarget {
     }
 
     let event: NEvent | undefined
-    if (filter.ids) {
+    if (filter.ids?.length) {
       event = await this.fetchEventById(relays, filter.ids[0])
-    } else {
-      if (author) {
-        const relayList = await this.fetchRelayList(author)
-        relays.push(...relayList.write.slice(0, 4))
-      }
-      event = await this.tryHarderToFetchEvent(relays, filter)
+    }
+
+    if (!event && author) {
+      const relayList = await this.fetchRelayList(author)
+      event = await this.tryHarderToFetchEvent(relayList.write.slice(0, 5), filter)
     }
 
     if (event && event.id !== id) {
@@ -1235,6 +1277,8 @@ class ClientService extends EventTarget {
     return params.map(({ pubkey, kind, d }) => {
       const key = `${kind}:${pubkey}:${d ?? ''}`
       const event = eventMap.get(key)
+      if (kind === kinds.Pinlist) return event ?? null
+
       if (event) {
         indexedDb.putReplaceableEvent(event)
         return event
@@ -1293,6 +1337,10 @@ class ClientService extends EventTarget {
   async fetchBlossomServerList(pubkey: string) {
     const evt = await this.fetchBlossomServerListEvent(pubkey)
     return evt ? getServersFromServerTags(evt.tags) : []
+  }
+
+  async fetchPinListEvent(pubkey: string) {
+    return this.fetchReplaceableEvent(pubkey, kinds.Pinlist)
   }
 
   async updateBlossomServerListEventCache(evt: NEvent) {
